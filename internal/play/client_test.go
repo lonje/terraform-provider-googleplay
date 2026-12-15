@@ -310,15 +310,14 @@ func TestCommitEditRetriesWithChangesNotSentForReview(t *testing.T) {
 	}
 }
 
-func TestReadEditDeletesTheEdit(t *testing.T) {
-	fake := fakeplay.New(testPackage)
-	defer fake.Close()
-	client := newTestClient(t, fake.URL)
-	ctx := context.Background()
+// listTracks reads the app's tracks with ReadEdit and returns how many there
+// are and the id of every edit fn was called with.
+func listTracks(ctx context.Context, t *testing.T, client *Client, packageName string) (tracks int, editIDs []string) {
+	t.Helper()
 
-	var tracks int
-	err := client.ReadEdit(ctx, testPackage, func(editID string) error {
-		list, err := client.Service.Edits.Tracks.List(testPackage, editID).Context(ctx).Do()
+	err := client.ReadEdit(ctx, packageName, func(editID string) error {
+		editIDs = append(editIDs, editID)
+		list, err := client.Service.Edits.Tracks.List(packageName, editID).Context(ctx).Do()
 		if err == nil {
 			tracks = len(list.Tracks)
 		}
@@ -329,20 +328,187 @@ func TestReadEditDeletesTheEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if tracks != 4 {
-		t.Errorf("listed %d tracks, want the 4 built-in ones", tracks)
-	}
-	if open := fake.OpenEdits(testPackage); open != 0 {
-		t.Errorf("%d edits left open after a read", open)
+	return tracks, editIDs
+}
+
+// Google Play limits the edits an account may open in a day, and a plan
+// reads every resource: the reads of one app share one edit, which is never
+// committed and is left for Play to expire.
+func TestReadEditReusesOneEdit(t *testing.T) {
+	fake := fakeplay.New(testPackage)
+	defer fake.Close()
+	client := newTestClient(t, fake.URL)
+	ctx := context.Background()
+
+	var first string
+	for i := range 34 {
+		tracks, editIDs := listTracks(ctx, t, client, testPackage)
+		if tracks != 4 {
+			t.Fatalf("listed %d tracks, want the 4 built-in ones", tracks)
+		}
+		if i == 0 {
+			first = editIDs[0]
+		}
+		if len(editIDs) != 1 || editIDs[0] != first {
+			t.Fatalf("read %d ran in edits %v, want only %s", i, editIDs, first)
+		}
 	}
 
-	var sawDelete, sawCommit bool
-	for _, request := range fake.Requests() {
-		sawDelete = sawDelete || strings.HasPrefix(request, "DELETE ")
-		sawCommit = sawCommit || strings.Contains(request, ":commit")
+	if opened := fake.EditsOpened(testPackage); opened != 1 {
+		t.Errorf("34 reads opened %d edits, want 1", opened)
 	}
-	if !sawDelete || sawCommit {
-		t.Errorf("a read must delete its edit and never commit it: %v", fake.Requests())
+	for _, request := range fake.Requests() {
+		if strings.HasPrefix(request, "DELETE ") || strings.Contains(request, ":commit") {
+			t.Errorf("a read edit must be neither deleted nor committed: %s", request)
+		}
+	}
+}
+
+// Each app has an edit of its own.
+func TestReadEditOpensOneEditPerPackage(t *testing.T) {
+	const otherPackage = "com.example.other"
+	fake := fakeplay.New(testPackage, otherPackage)
+	defer fake.Close()
+	client := newTestClient(t, fake.URL)
+	ctx := context.Background()
+
+	for range 3 {
+		listTracks(ctx, t, client, testPackage)
+		listTracks(ctx, t, client, otherPackage)
+	}
+
+	for _, name := range []string{testPackage, otherPackage} {
+		if opened := fake.EditsOpened(name); opened != 1 {
+			t.Errorf("%s: %d edits opened, want 1", name, opened)
+		}
+	}
+}
+
+// After a commit the reused edit shows what was there before it, and Play
+// invalidates it: the next read opens a new edit and sees the change.
+func TestReadEditAfterCommitOpensANewEdit(t *testing.T) {
+	fake := fakeplay.New(testPackage)
+	defer fake.Close()
+	client := newTestClient(t, fake.URL)
+	ctx := context.Background()
+
+	_, before := listTracks(ctx, t, client, testPackage)
+
+	err := client.CommitEdit(ctx, testPackage, func(editID string) error {
+		_, err := client.Service.Edits.Tracks.Create(testPackage, editID, &androidpublisher.TrackConfig{
+			Track: "qa", FormFactor: "DEFAULT", Type: "CLOSED_TESTING",
+		}).Context(ctx).Do()
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tracks, after := listTracks(ctx, t, client, testPackage)
+	if tracks != 5 {
+		t.Errorf("listed %d tracks after the commit, want 5", tracks)
+	}
+	if len(after) != 1 || after[0] == before[0] {
+		t.Errorf("the read after the commit ran in %v, want one new edit (the old one was %s)", after, before[0])
+	}
+	// The first read, the commit and the read after it.
+	if opened := fake.EditsOpened(testPackage); opened != 3 {
+		t.Errorf("%d edits opened, want 3", opened)
+	}
+}
+
+// A reused edit that Play no longer knows is replaced, and the read repeated,
+// without the caller seeing the error. The API's answers differ with the way
+// the edit went: a 400 that says so, a bare 404 (edits.get then tells), a 410.
+func TestReadEditReplacesAnEditThatIsGone(t *testing.T) {
+	for _, gone := range []struct {
+		name    string
+		code    int
+		status  string
+		message string
+	}{
+		{"expired", http.StatusBadRequest, "FAILED_PRECONDITION", "This Edit has expired."},
+		{"deleted", http.StatusBadRequest, "FAILED_PRECONDITION", "This Edit has been deleted or is no longer valid."},
+		{"not found", http.StatusNotFound, "NOT_FOUND", "Requested entity was not found."},
+		{"gone", http.StatusGone, "GONE", "Gone."},
+	} {
+		t.Run(gone.name, func(t *testing.T) {
+			fake := fakeplay.New(testPackage)
+			defer fake.Close()
+			client := newTestClient(t, fake.URL)
+			ctx := context.Background()
+
+			_, before := listTracks(ctx, t, client, testPackage)
+			fake.InvalidateEdits(testPackage, gone.code, gone.status, gone.message)
+
+			tracks, after := listTracks(ctx, t, client, testPackage)
+			if tracks != 4 {
+				t.Errorf("listed %d tracks, want 4", tracks)
+			}
+			if len(after) != 2 || after[0] != before[0] || after[1] == before[0] {
+				t.Errorf("the read ran in %v, want the old edit %s and then a new one", after, before[0])
+			}
+			if opened := fake.EditsOpened(testPackage); opened != 2 {
+				t.Errorf("%d edits opened, want 2", opened)
+			}
+
+			// The new edit is reused in turn.
+			if _, again := listTracks(ctx, t, client, testPackage); len(again) != 1 || again[0] != after[1] {
+				t.Errorf("the next read ran in %v, want %s", again, after[1])
+			}
+		})
+	}
+}
+
+// A 404 for what was read, in an edit that is alive, is the answer: it is
+// returned as it is, and no edit is opened for it.
+func TestReadEditReturnsANotFoundInALiveEdit(t *testing.T) {
+	fake := fakeplay.New(testPackage)
+	defer fake.Close()
+	client := newTestClient(t, fake.URL)
+	ctx := context.Background()
+
+	listTracks(ctx, t, client, testPackage)
+
+	calls := 0
+	err := client.ReadEdit(ctx, testPackage, func(editID string) error {
+		calls++
+		_, err := client.Service.Edits.Listings.Get(testPackage, editID, "en-US").Context(ctx).Do()
+
+		return err
+	})
+	if !IsNotFound(err) {
+		t.Fatalf("err = %v, want the API's 404", err)
+	}
+	if calls != 1 {
+		t.Errorf("the read ran %d times, want once", calls)
+	}
+	if opened := fake.EditsOpened(testPackage); opened != 1 {
+		t.Errorf("%d edits opened, want 1", opened)
+	}
+}
+
+// A read edit that fails in a fresh edit is not retried.
+func TestReadEditDoesNotRetryAFreshEdit(t *testing.T) {
+	fake := fakeplay.New(testPackage)
+	defer fake.Close()
+	client := newTestClient(t, fake.URL)
+	ctx := context.Background()
+
+	fake.FailNext(http.MethodGet, `/tracks$`, http.StatusGone, "GONE")
+	calls := 0
+	err := client.ReadEdit(ctx, testPackage, func(editID string) error {
+		calls++
+		_, err := client.Service.Edits.Tracks.List(testPackage, editID).Context(ctx).Do()
+
+		return err
+	})
+	if StatusCode(err) != http.StatusGone {
+		t.Fatalf("err = %v, want the 410", err)
+	}
+	if calls != 1 {
+		t.Errorf("the read ran %d times, want once", calls)
 	}
 }
 

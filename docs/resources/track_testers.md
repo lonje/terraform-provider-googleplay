@@ -5,6 +5,7 @@ subcategory: ""
 description: |-
   The Google Groups whose members can test a track of an app. The resource is authoritative: it replaces the whole list of groups, and destroying it leaves the track with none.
   ~> Google Groups only. The API exposes the tester groups of a track and nothing else. Testers added in Play Console as email lists are not visible to this resource, are not changed by it, and cannot be managed with it. To manage testers as configuration, put them in a Google Group.
+  -> Edits count against a daily limit. Google Play limits how many edits a developer account may open in a day, and answers Daily edit creation quota exceeded once they are used up. Every change this resource makes opens and commits an edit of its own, so each change costs one edit. Reading costs one edit per app for a whole plan or apply, however many resources of the app it refreshes: the reads share one edit, which is never committed and is left for Google Play to expire.
 ---
 
 # googleplay_track_testers (Resource)
@@ -12,6 +13,8 @@ description: |-
 The Google Groups whose members can test a track of an app. The resource is authoritative: it replaces the whole list of groups, and destroying it leaves the track with none.
 
 ~> **Google Groups only.** The API exposes the tester groups of a track and nothing else. Testers added in Play Console as email lists are not visible to this resource, are not changed by it, and cannot be managed with it. To manage testers as configuration, put them in a Google Group.
+
+-> **Edits count against a daily limit.** Google Play limits how many edits a developer account may open in a day, and answers `Daily edit creation quota exceeded` once they are used up. Every change this resource makes opens and commits an edit of its own, so each change costs one edit. Reading costs one edit per app for a whole plan or apply, however many resources of the app it refreshes: the reads share one edit, which is never committed and is left for Google Play to expire.
 
 ## Example Usage
 

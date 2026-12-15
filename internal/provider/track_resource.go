@@ -82,7 +82,8 @@ func (r *trackResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"~> **A track cannot be deleted.** The API has no call for it. Destroying this resource only removes " +
 			"it from state, with a warning, and the track stays in Play Console. Creating a track whose name is " +
 			"already taken fails, so bring an existing track under management with an import.\n\n" +
-			"The built-in tracks (`production`, `beta`, `alpha`, `internal`) always exist and need no resource.",
+			"The built-in tracks (`production`, `beta`, `alpha`, `internal`) always exist and need no resource.\n\n" +
+			editQuotaDescription,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "`{package_name}/{track}`.",

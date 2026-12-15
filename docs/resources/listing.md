@@ -7,6 +7,7 @@ description: |-
   Every change is written in an edit of the app and committed at once. Creating the listing of a language that already has one takes it over and replaces its texts with the configured ones, so no import is needed first. Destroying the resource deletes the listing of that language. An app keeps a listing in its default language, so Google Play refuses to delete that one: take it out of management with a removed block instead.
   -> Changes that cannot be sent for review automatically. When Google Play refuses to send an app's changes for review automatically, as for an app with managed publishing, the commit is repeated with changesNotSentForReview: the change is saved, and is sent for review from Play Console's Publishing overview.
   Graphics and screenshots are not managed.
+  -> Edits count against a daily limit. Google Play limits how many edits a developer account may open in a day, and answers Daily edit creation quota exceeded once they are used up. Every change this resource makes opens and commits an edit of its own, so each change costs one edit. Reading costs one edit per app for a whole plan or apply, however many resources of the app it refreshes: the reads share one edit, which is never committed and is left for Google Play to expire.
 ---
 
 # googleplay_listing (Resource)
@@ -18,6 +19,8 @@ Every change is written in an edit of the app and committed at once. Creating th
 -> **Changes that cannot be sent for review automatically.** When Google Play refuses to send an app's changes for review automatically, as for an app with managed publishing, the commit is repeated with `changesNotSentForReview`: the change is saved, and is sent for review from Play Console's Publishing overview.
 
 Graphics and screenshots are not managed.
+
+-> **Edits count against a daily limit.** Google Play limits how many edits a developer account may open in a day, and answers `Daily edit creation quota exceeded` once they are used up. Every change this resource makes opens and commits an edit of its own, so each change costs one edit. Reading costs one edit per app for a whole plan or apply, however many resources of the app it refreshes: the reads share one edit, which is never committed and is left for Google Play to expire.
 
 ## Example Usage
 

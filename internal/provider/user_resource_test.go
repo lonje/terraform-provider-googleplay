@@ -302,15 +302,15 @@ resource "googleplay_track_testers" "internal" {
 					resource.TestCheckResourceAttr("googleplay_app_grant.ada", "app_level_permissions.#", "2"),
 					resource.TestCheckResourceAttr("googleplay_track_testers.internal", "google_groups.#", "2"),
 					func(*terraform.State) error {
-						// An edit is opened and deleted to read testers; nothing
+						// Reading testers opens an edit; nothing
 						// else may have been written, and no edit committed.
 						for _, request := range requestsMatching(fake, `^(POST|PATCH|PUT|DELETE) `) {
 							if !regexp.MustCompile(`^(POST .*/edits\?|DELETE .*/edits/[^/:?]+\?)`).MatchString(request) {
 								return fmt.Errorf("importing wrote to the API: %s", request)
 							}
 						}
-						if open := fake.OpenEdits(unitPackage); open != 0 {
-							return fmt.Errorf("%d edits were left open", open)
+						if err := editsLeftOpen(fake); err != nil {
+							return err
 						}
 
 						return nil

@@ -116,6 +116,17 @@ func importSteps(resourceName string, verifyIgnore ...string) []resource.TestSte
 }
 
 // requestsMatching returns the logged requests that match the pattern.
+// editsLeftOpen fails when an edit of the unit test app that a change was
+// attempted in was neither committed nor deleted. The read edits are left
+// out: the provider reuses one per process and leaves it for Play to expire.
+func editsLeftOpen(fake *fakeplay.Server) error {
+	if open := fake.OpenWriteEdits(unitPackage); open != 0 {
+		return fmt.Errorf("%d edits were left open", open)
+	}
+
+	return nil
+}
+
 func requestsMatching(fake *fakeplay.Server, pattern string) []string {
 	re := regexp.MustCompile(pattern)
 

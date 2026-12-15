@@ -53,6 +53,10 @@ type Client struct {
 	// must not overlap.
 	editLocks sync.Map
 
+	// readEdits holds the id of the edit ReadEdit reuses, by package name.
+	// An entry is only read or changed under that app's edit lock.
+	readEdits sync.Map
+
 	// userLocks holds one mutex per user email. See LockUser.
 	userLocks sync.Map
 

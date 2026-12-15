@@ -48,6 +48,14 @@ func packageNameValidators() []validator.String {
 const packageNameDescription = "The package name (application id) of the app, for example `com.example.app`. " +
 	"The app must already exist in Play Console: the API cannot create one."
 
+// editQuotaDescription ends the description of every resource that works in
+// the API's edits.
+const editQuotaDescription = "-> **Edits count against a daily limit.** Google Play limits how many edits a " +
+	"developer account may open in a day, and answers `Daily edit creation quota exceeded` once they are used " +
+	"up. Every change this resource makes opens and commits an edit of its own, so each change costs one edit. " +
+	"Reading costs one edit per app for a whole plan or apply, however many resources of the app it refreshes: " +
+	"the reads share one edit, which is never committed and is left for Google Play to expire."
+
 // clientFromProviderData returns the client the provider configured. It returns
 // nil without a diagnostic before the provider is configured, when the
 // framework calls Configure with no data.

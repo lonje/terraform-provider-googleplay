@@ -52,7 +52,8 @@ func (r *trackTestersResource) Schema(_ context.Context, _ resource.SchemaReques
 			"authoritative: it replaces the whole list of groups, and destroying it leaves the track with none.\n\n" +
 			"~> **Google Groups only.** The API exposes the tester groups of a track and nothing else. Testers " +
 			"added in Play Console as email lists are not visible to this resource, are not changed by it, and " +
-			"cannot be managed with it. To manage testers as configuration, put them in a Google Group.",
+			"cannot be managed with it. To manage testers as configuration, put them in a Google Group.\n\n" +
+			editQuotaDescription,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "`{package_name}/{track}`.",

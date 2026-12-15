@@ -185,12 +185,20 @@ configuration of this kind, including a subscription.
   `{ currency_code = "USD", amount = "4.99" }`, converted to the API's units
   and nanos without ever passing through a floating-point number. `"4.50"` and
   `"4.5"` are the same amount and never show as a difference.
-- **Edits are serialized.** Track and tester changes go through the API's
-  edits, and committing one invalidates the app's other open edits. The
-  provider runs the edits of one app one at a time, and deletes any edit it
-  opened and did not commit. Edits made by something else at the same moment
+- **Edits are serialized.** Track, tester and listing changes go through the
+  API's edits, and committing one invalidates the app's other open edits. The
+  provider runs the edits of one app one at a time, and deletes the edit of a
+  change that fails instead of committing it. Edits made by something else at the same moment
   (a release pipeline uploading a build, say) can still collide with an apply;
   run it again.
+- **Edits count against a daily limit.** Google Play limits how many edits a
+  developer account may open in a day and then answers
+  `Daily edit creation quota exceeded` until the next day. Each change opens
+  and commits an edit of its own, so an apply costs one edit per changed
+  track, tester list or listing. Reads cost one edit per app for a whole plan
+  or apply: every resource of the app is read in the same edit, which is never
+  committed and is left for Google Play to expire. A configuration with a
+  listing in each of 34 languages refreshes in one edit, not 34.
 - **`regions_version`.** Calls that touch prices must name the version of
   Google Play's region list the prices were written against. It is an attribute
   of the two product resources, defaulting to `2022/02`. The current version is

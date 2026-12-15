@@ -41,8 +41,8 @@ resource "googleplay_track" "test" {
 	}
 
 	noOpenEdits := func(*terraform.State) error {
-		if open := fake.OpenEdits(unitPackage); open != 0 {
-			return fmt.Errorf("%d edits were left open", open)
+		if err := editsLeftOpen(fake); err != nil {
+			return err
 		}
 
 		return nil
@@ -174,8 +174,8 @@ resource "googleplay_track_testers" "internal" {
 			if !slices.Equal(got, want) {
 				return fmt.Errorf("testers of %s = %v, want %v", track, got, want)
 			}
-			if open := fake.OpenEdits(unitPackage); open != 0 {
-				return fmt.Errorf("%d edits were left open", open)
+			if err := editsLeftOpen(fake); err != nil {
+				return err
 			}
 
 			return nil

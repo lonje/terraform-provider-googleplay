@@ -49,8 +49,8 @@ func listingIs(fake *fakeplay.Server, language string, want *androidpublisher.Li
 				return fmt.Errorf("the %s listing is %+v, want %+v", language, got, want)
 			}
 		}
-		if open := fake.OpenEdits(unitPackage); open != 0 {
-			return fmt.Errorf("%d edits were left open", open)
+		if err := editsLeftOpen(fake); err != nil {
+			return err
 		}
 
 		return nil
@@ -210,8 +210,8 @@ func TestListingResource_deleteMissing(t *testing.T) {
 					if len(requestsMatching(fake, `^DELETE .*/listings/en-US`)) == 0 {
 						return fmt.Errorf("the listing was never deleted: %v", fake.Requests())
 					}
-					if open := fake.OpenEdits(unitPackage); open != 0 {
-						return fmt.Errorf("%d edits were left open", open)
+					if err := editsLeftOpen(fake); err != nil {
+						return err
 					}
 
 					return nil
@@ -262,5 +262,58 @@ func TestListingResource_importIDMustHaveTwoParts(t *testing.T) {
 			ImportStateId: unitPackage,
 			ExpectError:   regexp.MustCompile(`package_name/language`),
 		}},
+	})
+}
+
+// Google Play limits the edits an account may open in a day. A plan refreshes
+// every listing of an app, and they all read in one edit: refreshing many
+// listings costs one edit, not one each.
+func TestListingResource_refreshOpensOneEditPerApp(t *testing.T) {
+	fake := newUnitFake(t)
+
+	languages := []string{"de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "pt-BR", "ru-RU"}
+	var config strings.Builder
+	for i, language := range languages {
+		fmt.Fprintf(&config, `
+resource "googleplay_listing" "l%d" {
+  package_name      = %q
+  language          = %q
+  title             = "Sample Notes"
+  short_description = "Take notes"
+  full_description  = "Organize notes into folders."
+}
+`, i, unitPackage, language)
+	}
+
+	var before int
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config.String(),
+				Check: func(*terraform.State) error {
+					// One edit per change.
+					if commits := len(requestsMatching(fake, `:commit`)); commits != len(languages) {
+						return fmt.Errorf("%d commits, want one per listing", commits)
+					}
+
+					return editsLeftOpen(fake)
+				},
+			},
+			{
+				PreConfig: func() { before = fake.EditsOpened(unitPackage) },
+				Config:    config.String(),
+				PlanOnly:  true,
+			},
+			{
+				PreConfig: func() {
+					if opened := fake.EditsOpened(unitPackage) - before; opened != 1 {
+						t.Errorf("a plan refreshing %d listings opened %d edits, want 1", len(languages), opened)
+					}
+				},
+				Config:   config.String(),
+				PlanOnly: true,
+			},
+		},
 	})
 }

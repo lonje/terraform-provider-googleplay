@@ -6,7 +6,9 @@
 // it, so requests and responses go over HTTP in the API's own JSON.
 //
 // It models the behaviour the provider depends on: edits that only take effect
-// on commit, a commit invalidating the app's other open edits, apps whose
+// on commit, a commit invalidating the app's other open edits, a count of the
+// edits opened (what Google Play's daily edit quota counts), edits that expire
+// or are deleted when a test says so, apps whose
 // commits must not send changes for review automatically, products whose
 // state changes only through the dedicated calls, and the defaults the server
 // fills in, and the rules the API documents for refusing a request (deleting
@@ -64,8 +66,17 @@ type app struct {
 	// changesNotSentForReview, as for an app with managed publishing.
 	notSentForReview bool
 	edits            map[string]*edit
-	subscriptions    map[string]*androidpublisher.Subscription
-	products         map[string]*androidpublisher.OneTimeProduct
+	// editsOpened counts the edits ever opened, which is what Google Play's
+	// daily edit quota counts.
+	editsOpened int
+	// writeEdits holds the ids of the edits a change was attempted in: a
+	// request other than a GET within the edit, or its commit.
+	writeEdits map[string]bool
+	// goneEdits holds the error each edit InvalidateEdits took away answers
+	// with, by edit id.
+	goneEdits     map[string]*apiError
+	subscriptions map[string]*androidpublisher.Subscription
+	products      map[string]*androidpublisher.OneTimeProduct
 	// offers holds the subscription offers by offerKey.
 	offers map[string]*androidpublisher.SubscriptionOffer
 	// retiredOffers holds the offerKey of every offer ever deleted. Play
@@ -125,6 +136,8 @@ func New(packageNames ...string) *Server {
 			testers:       map[string][]string{},
 			listings:      map[string]*androidpublisher.Listing{},
 			edits:         map[string]*edit{},
+			goneEdits:     map[string]*apiError{},
+			writeEdits:    map[string]bool{},
 			subscriptions: map[string]*androidpublisher.Subscription{},
 			products:      map[string]*androidpublisher.OneTimeProduct{},
 			offers:        map[string]*androidpublisher.SubscriptionOffer{},
@@ -166,6 +179,55 @@ func (s *Server) OpenEdits(packageName string) int {
 	}
 
 	return 0
+}
+
+// OpenWriteEdits returns the number of edits of the app that a change was
+// attempted in and that were neither committed nor deleted: the edits a
+// writer leaked. Edits only read in are left out, since a client may keep one
+// open on purpose and leave it to expire.
+func (s *Server) OpenWriteEdits(packageName string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	a, ok := s.apps[packageName]
+	if !ok {
+		return 0
+	}
+	open := 0
+	for id := range a.edits {
+		if a.writeEdits[id] {
+			open++
+		}
+	}
+
+	return open
+}
+
+// EditsOpened returns the number of edits of the app opened so far, committed
+// or not. Google Play's daily quota counts these.
+func (s *Server) EditsOpened(packageName string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if a, ok := s.apps[packageName]; ok {
+		return a.editsOpened
+	}
+
+	return 0
+}
+
+// InvalidateEdits takes away every open edit of the app, as when Play expires
+// an edit or someone deletes it. From then on every request in one of those
+// edits, edits.get included, answers with code, status and message.
+func (s *Server) InvalidateEdits(packageName string, code int, status, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	a := s.apps[packageName]
+	for id := range a.edits {
+		a.goneEdits[id] = &apiError{code, status, message}
+	}
+	a.edits = map[string]*edit{}
 }
 
 // Tracks returns the app's committed track names.
@@ -352,6 +414,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.noteWrite(r)
+
 	var result any
 	apiErr := s.armedFailure(r)
 	if apiErr == nil {
@@ -376,6 +440,25 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		result = struct{}{}
 	}
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// editWritePath matches a request within an edit that is not the edit's own
+// get or delete, and captures the package name and the edit id.
+var editWritePath = regexp.MustCompile(`/applications/([^/]+)/edits/([^/:]+)(/|:commit)`)
+
+// noteWrite records the edit a request other than a GET is made in, before
+// any armed failure answers it: a change that fails was still attempted.
+func (s *Server) noteWrite(r *http.Request) {
+	if r.Method == http.MethodGet {
+		return
+	}
+	match := editWritePath.FindStringSubmatch(r.URL.Path)
+	if match == nil {
+		return
+	}
+	if a, ok := s.apps[match[1]]; ok {
+		a.writeEdits[match[2]] = true
+	}
 }
 
 // armedFailure takes the first failure FailNext armed for this request.
@@ -629,6 +712,7 @@ func (s *Server) routeEdits(r *http.Request, a *app, parts []string, body []byte
 			return nil, notFound("unknown path %s %s", r.Method, r.URL.Path)
 		}
 		s.nextEdit++
+		a.editsOpened++
 		id := fmt.Sprintf("edit-%d", s.nextEdit)
 		copied := &edit{
 			tracks:   slices.Clone(a.tracks),
@@ -648,6 +732,9 @@ func (s *Server) routeEdits(r *http.Request, a *app, parts []string, body []byte
 
 	id, action, _ := strings.Cut(parts[0], ":")
 	e, ok := a.edits[id]
+	if gone := a.goneEdits[id]; !ok && gone != nil {
+		return nil, gone
+	}
 	if !ok {
 		// What the API answers for an edit a commit of another edit invalidated.
 		return nil, failedPrecondition("This Edit has been deleted or is no longer valid: %s.", id)
@@ -674,6 +761,8 @@ func (s *Server) routeEdits(r *http.Request, a *app, parts []string, body []byte
 			a.edits = map[string]*edit{}
 
 			return &androidpublisher.AppEdit{Id: id}, nil
+		case action == "" && r.Method == http.MethodGet:
+			return &androidpublisher.AppEdit{Id: id, ExpiryTimeSeconds: "4102444800"}, nil
 		case action == "" && r.Method == http.MethodDelete:
 			delete(a.edits, id)
 

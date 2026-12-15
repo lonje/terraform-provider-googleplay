@@ -7,6 +7,7 @@ description: |-
   This resource manages the existence of the track and nothing else. The releases on it are not read, compared or written: builds are expected to be uploaded by a release pipeline.
   ~> A track cannot be deleted. The API has no call for it. Destroying this resource only removes it from state, with a warning, and the track stays in Play Console. Creating a track whose name is already taken fails, so bring an existing track under management with an import.
   The built-in tracks (production, beta, alpha, internal) always exist and need no resource.
+  -> Edits count against a daily limit. Google Play limits how many edits a developer account may open in a day, and answers Daily edit creation quota exceeded once they are used up. Every change this resource makes opens and commits an edit of its own, so each change costs one edit. Reading costs one edit per app for a whole plan or apply, however many resources of the app it refreshes: the reads share one edit, which is never committed and is left for Google Play to expire.
 ---
 
 # googleplay_track (Resource)
@@ -18,6 +19,8 @@ This resource manages the existence of the track and nothing else. The releases 
 ~> **A track cannot be deleted.** The API has no call for it. Destroying this resource only removes it from state, with a warning, and the track stays in Play Console. Creating a track whose name is already taken fails, so bring an existing track under management with an import.
 
 The built-in tracks (`production`, `beta`, `alpha`, `internal`) always exist and need no resource.
+
+-> **Edits count against a daily limit.** Google Play limits how many edits a developer account may open in a day, and answers `Daily edit creation quota exceeded` once they are used up. Every change this resource makes opens and commits an edit of its own, so each change costs one edit. Reading costs one edit per app for a whole plan or apply, however many resources of the app it refreshes: the reads share one edit, which is never committed and is left for Google Play to expire.
 
 ## Example Usage
 
