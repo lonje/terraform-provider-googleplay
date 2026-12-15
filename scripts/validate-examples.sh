@@ -61,7 +61,9 @@ while read -r dir; do
   name="${dir//\//_}"
   staged="$WORK/staged/$name"
   mkdir -p "$staged"
-  cp "$REPO_ROOT/$dir"/*.tf "$staged/"
+  # The whole directory, so that files an example reads (the images of
+  # googleplay_listing_images) are there for validate's function calls.
+  cp -R "$REPO_ROOT/$dir"/. "$staged/"
 
   # tfplugindocs examples carry no terraform block of their own, so the source
   # address has to be supplied for init to resolve the provider.

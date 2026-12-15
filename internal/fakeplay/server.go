@@ -9,7 +9,8 @@
 // on commit, a commit invalidating the app's other open edits, a count of the
 // edits opened (what Google Play's daily edit quota counts), edits that expire
 // or are deleted when a test says so, apps whose
-// commits must not send changes for review automatically, products whose
+// commits must not send changes for review automatically, listing images
+// uploaded as media and hashed as the API reports them, products whose
 // state changes only through the dedicated calls, and the defaults the server
 // fills in, and the rules the API documents for refusing a request (deleting
 // what has been published, reusing an id). It is not a faithful emulation of
@@ -17,9 +18,15 @@
 package fakeplay
 
 import (
+	"bytes"
+	"crypto/sha1" //nolint:gosec // The API reports a SHA-1 of each image, and the fake mirrors it.
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -44,6 +51,11 @@ type Server struct {
 	apps     map[string]*app
 	requests []string
 	nextEdit int
+	// nextImage numbers the images uploaded, for their ids.
+	nextImage int
+	// reencode makes the hashes reported for an uploaded image those of
+	// other bytes. See ReencodeImages.
+	reencode bool
 	// failures are the one-shot errors armed by FailNext, in arming order.
 	failures []failure
 
@@ -62,6 +74,9 @@ type app struct {
 	testers map[string][]string
 	// listings holds the committed store listings by language.
 	listings map[string]*androidpublisher.Listing
+	// images holds the committed graphics and screenshots by imageKey, in
+	// order.
+	images map[string][]*androidpublisher.Image
 	// notSentForReview makes a commit fail unless it sets
 	// changesNotSentForReview, as for an app with managed publishing.
 	notSentForReview bool
@@ -113,11 +128,13 @@ func (s *Server) FailNext(method, pathPattern string, code int, status string) {
 	})
 }
 
-// edit is a private copy of the app's tracks, testers and store listings.
+// edit is a private copy of the app's tracks, testers, store listings and
+// listing images.
 type edit struct {
 	tracks   []string
 	testers  map[string][]string
 	listings map[string]*androidpublisher.Listing
+	images   map[string][]*androidpublisher.Image
 }
 
 // New starts a fake with one app per package name. Each app starts with the
@@ -135,6 +152,7 @@ func New(packageNames ...string) *Server {
 			tracks:        []string{"production", "beta", "alpha", "internal"},
 			testers:       map[string][]string{},
 			listings:      map[string]*androidpublisher.Listing{},
+			images:        map[string][]*androidpublisher.Image{},
 			edits:         map[string]*edit{},
 			goneEdits:     map[string]*apiError{},
 			writeEdits:    map[string]bool{},
@@ -348,6 +366,42 @@ func (s *Server) PutOffer(offer *androidpublisher.SubscriptionOffer) {
 	s.apps[offer.PackageName].offers[offerKey(offer.ProductId, offer.BasePlanId, offer.OfferId)] = clone(offer)
 }
 
+// ReencodeImages makes every image uploaded from now on report hashes that
+// are not those of the uploaded bytes, as if Google Play stored a re-encoded
+// copy. Nothing says Play does; it lets a test check the provider copes.
+func (s *Server) ReencodeImages(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.reencode = on
+}
+
+// Images returns copies of the committed images of one image type of a
+// listing language, in order.
+func (s *Server) Images(packageName, language, imageType string) []*androidpublisher.Image {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return cloneImages(s.apps[packageName].images)[imageKey(language, imageType)]
+}
+
+// PutImages replaces the committed images of one image type of a listing
+// language as if they had been uploaded in Play Console, one per content, in
+// order, and returns them.
+func (s *Server) PutImages(packageName, language, imageType string, contents ...[]byte) []*androidpublisher.Image {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	a := s.apps[packageName]
+	key := imageKey(language, imageType)
+	delete(a.images, key)
+	for _, content := range contents {
+		a.images[key] = append(a.images[key], s.newImage(content))
+	}
+
+	return cloneImages(a.images)[key]
+}
+
 // OneTimeProduct returns a copy of a one-time product, or nil.
 func (s *Server) OneTimeProduct(packageName, productID string) *androidpublisher.OneTimeProduct {
 	s.mu.Lock()
@@ -488,6 +542,10 @@ func decode[T any](body []byte) (*T, *apiError) {
 
 func (s *Server) route(r *http.Request, body []byte) (any, *apiError) {
 	path, ok := strings.CutPrefix(r.URL.Path, "/androidpublisher/v3/")
+	if !ok {
+		// Media is uploaded to the same paths under /upload.
+		path, ok = strings.CutPrefix(r.URL.Path, "/upload/androidpublisher/v3/")
+	}
 	if !ok {
 		return nil, notFound("unknown path %s", r.URL.Path)
 	}
@@ -718,6 +776,7 @@ func (s *Server) routeEdits(r *http.Request, a *app, parts []string, body []byte
 			tracks:   slices.Clone(a.tracks),
 			testers:  map[string][]string{},
 			listings: map[string]*androidpublisher.Listing{},
+			images:   cloneImages(a.images),
 		}
 		for track, groups := range a.testers {
 			copied.testers[track] = slices.Clone(groups)
@@ -757,6 +816,7 @@ func (s *Server) routeEdits(r *http.Request, a *app, parts []string, body []byte
 			a.tracks = e.tracks
 			a.testers = e.testers
 			a.listings = e.listings
+			a.images = e.images
 			// A commit invalidates every other open edit of the app.
 			a.edits = map[string]*edit{}
 
@@ -807,8 +867,11 @@ func (s *Server) routeEdits(r *http.Request, a *app, parts []string, body []byte
 			return &androidpublisher.Track{Track: parts[2]}, nil
 		}
 	case "listings":
-		if len(parts) == 3 {
+		switch len(parts) {
+		case 3:
 			return routeListing(r, e, parts[2], body)
+		case 4, 5:
+			return s.routeImages(r, e, parts[2:], body)
 		}
 	case "testers":
 		if len(parts) != 3 {
@@ -880,6 +943,155 @@ func routeListing(r *http.Request, e *edit, language string, body []byte) (any, 
 	}
 
 	return nil, notFound("unknown path %s %s", r.Method, r.URL.Path)
+}
+
+// --- listing images ----------------------------------------------------------
+
+// imageTypes are the image types of a listing and the most images of each
+// that Google Play keeps: eight screenshots of each kind, and one of each
+// graphic.
+var imageTypes = map[string]int{
+	"phoneScreenshots":     8,
+	"sevenInchScreenshots": 8,
+	"tenInchScreenshots":   8,
+	"tvScreenshots":        8,
+	"wearScreenshots":      8,
+	"icon":                 1,
+	"featureGraphic":       1,
+	"promoGraphic":         1,
+	"tvBanner":             1,
+}
+
+// imageKey identifies the images of one image type of a listing language.
+func imageKey(language, imageType string) string {
+	return language + "/" + imageType
+}
+
+func cloneImages(in map[string][]*androidpublisher.Image) map[string][]*androidpublisher.Image {
+	out := make(map[string][]*androidpublisher.Image, len(in))
+	for key, images := range in {
+		for _, image := range images {
+			out[key] = append(out[key], clone(image))
+		}
+	}
+
+	return out
+}
+
+// newImage describes an uploaded image. Its hashes are the lower-case hex
+// SHA-1 and SHA-256 of the bytes uploaded, which is what fastlane's supply
+// compares its local files with (Digest::SHA256.file(path).hexdigest against
+// Image.sha256) to skip uploading an image Play already has.
+func (s *Server) newImage(content []byte) *androidpublisher.Image {
+	s.nextImage++
+	id := fmt.Sprintf("image-%d", s.nextImage)
+	if s.reencode {
+		content = append(slices.Clone(content), "re-encoded"...)
+	}
+	sum1 := sha1.Sum(content) //nolint:gosec // The API reports a SHA-1, and the fake mirrors it.
+	sum256 := sha256.Sum256(content)
+
+	return &androidpublisher.Image{
+		Id:     id,
+		Url:    "https://play-lh.googleusercontent.com/" + id,
+		Sha1:   hex.EncodeToString(sum1[:]),
+		Sha256: hex.EncodeToString(sum256[:]),
+	}
+}
+
+// routeImages serves the images of one listing language and image type in an
+// edit: parts is {language, imageType} or {language, imageType, imageId}.
+// An upload into a graphic type that holds its one image already replaces
+// it; uploading a ninth screenshot of a kind is refused.
+func (s *Server) routeImages(r *http.Request, e *edit, parts []string, body []byte) (any, *apiError) {
+	language, imageType := parts[0], parts[1]
+	most, ok := imageTypes[imageType]
+	if !ok {
+		return nil, badRequest("Invalid value at 'image_type': %q", imageType)
+	}
+	key := imageKey(language, imageType)
+
+	if len(parts) == 3 {
+		if r.Method != http.MethodDelete {
+			return nil, notFound("unknown path %s %s", r.Method, r.URL.Path)
+		}
+		images := e.images[key]
+		i := slices.IndexFunc(images, func(image *androidpublisher.Image) bool { return image.Id == parts[2] })
+		if i < 0 {
+			return nil, notFound("Image not found: %s.", parts[2])
+		}
+		e.images[key] = slices.Delete(images, i, i+1)
+
+		return nil, nil
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		return &androidpublisher.ImagesListResponse{Images: cloneImages(e.images)[key]}, nil
+	case http.MethodDelete:
+		deleted := e.images[key]
+		delete(e.images, key)
+
+		return &androidpublisher.ImagesDeleteAllResponse{Deleted: deleted}, nil
+	case http.MethodPost:
+		if !strings.HasPrefix(r.URL.Path, "/upload/") {
+			return nil, badRequest("Media upload is required")
+		}
+		content, apiErr := uploadedMedia(r, body)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		if most == 1 {
+			delete(e.images, key)
+		}
+		if len(e.images[key]) >= most {
+			return nil, badRequest("Too many images: at most %d of type %s.", most, imageType)
+		}
+		image := s.newImage(content)
+		e.images[key] = append(e.images[key], image)
+
+		return &androidpublisher.ImagesUploadResponse{Image: clone(image)}, nil
+	}
+
+	return nil, notFound("unknown path %s %s", r.Method, r.URL.Path)
+}
+
+// uploadedMedia returns the image of an upload: the body of a simple upload,
+// or the media part of a multipart one. It must be a PNG or a JPEG, said by
+// its content type and its first bytes, which are the formats Google Play
+// takes for graphics and screenshots.
+func uploadedMedia(r *http.Request, body []byte) ([]byte, *apiError) {
+	contentType, content := r.Header.Get("Content-Type"), body
+	if r.URL.Query().Get("uploadType") == "multipart" {
+		mediaType, params, err := mime.ParseMediaType(contentType)
+		if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+			return nil, badRequest("a multipart upload needs a multipart body, got %q", contentType)
+		}
+		reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		// The first part is the request's JSON metadata, the second the media.
+		var found bool
+		for part, err := reader.NextPart(); err == nil; part, err = reader.NextPart() {
+			data, readErr := io.ReadAll(part)
+			if readErr != nil {
+				return nil, badRequest("unreadable multipart body: %v", readErr)
+			}
+			if partType := part.Header.Get("Content-Type"); !strings.HasPrefix(partType, "application/json") {
+				contentType, content, found = partType, data, true
+			}
+		}
+		if !found {
+			return nil, badRequest("the multipart body has no media")
+		}
+	}
+
+	switch {
+	case contentType == "image/png" && bytes.HasPrefix(content, []byte("\x89PNG\r\n\x1a\n")):
+	case contentType == "image/jpeg" && bytes.HasPrefix(content, []byte{0xFF, 0xD8, 0xFF}):
+	default:
+		return nil, badRequest("Invalid image: expected a PNG or a JPEG, got %q", contentType)
+	}
+
+	return content, nil
 }
 
 // --- subscriptions -----------------------------------------------------------

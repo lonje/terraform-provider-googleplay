@@ -34,6 +34,7 @@ that you fill from the [GitHub releases](https://github.com/MathGaps/terraform-p
 | [`googleplay_track`](docs/resources/track.md) | A custom closed testing track | `package_name/track` |
 | [`googleplay_track_testers`](docs/resources/track_testers.md) | The Google Groups that can test a track | `package_name/track` |
 | [`googleplay_listing`](docs/resources/listing.md) | The store listing of an app in one language: title, descriptions and video | `package_name/language` |
+| [`googleplay_listing_images`](docs/resources/listing_images.md) | The graphics or screenshots of one image type of a listing language, in order | `package_name/language/image_type` |
 | [`googleplay_subscription`](docs/resources/subscription.md) | A subscription: listings, tax settings, base plans and their regional prices | `package_name/product_id` |
 | [`googleplay_subscription_offer`](docs/resources/subscription_offer.md) | An offer on one base plan: a free trial, an introductory price or an upgrade discount, its phases and targeting | `package_name/product_id/base_plan_id/offer_id` |
 | [`googleplay_one_time_product`](docs/resources/one_time_product.md) | A one-time product: listings, tax settings, purchase options and their regional prices | `package_name/product_id` |
@@ -76,8 +77,7 @@ Some of this is the API's limit, and some is simply not written yet.
   regional price changes it for new subscribers.
 - Releases. Builds and rollouts belong to a release pipeline, and
   `googleplay_track` never reads or writes the releases on a track.
-- Store listing graphics and screenshots, and app details (contact email,
-  website, default language).
+- App details (contact email, website, default language).
 - The deprecated `inappproducts` API. One-time products use
   `monetization.onetimeproducts`.
 
@@ -122,7 +122,7 @@ provider "googleplay" {
    |---|---|
    | `googleplay_user`, `googleplay_app_grant` | Admin (all permissions) on the account |
    | `googleplay_track`, `googleplay_track_testers` | Release apps to testing tracks, and Manage testing tracks and edit tester lists |
-   | `googleplay_listing`, `googleplay_subscription`, `googleplay_subscription_offer`, `googleplay_one_time_product`, `googleplay_converted_region_prices`, `googleplay_subscriptions` | Manage store presence |
+   | `googleplay_listing`, `googleplay_listing_images`, `googleplay_subscription`, `googleplay_subscription_offer`, `googleplay_one_time_product`, `googleplay_converted_region_prices`, `googleplay_subscriptions` | Manage store presence |
    | `googleplay_tracks` | View app information |
 
    Google does not publish which permission each API method checks, so treat
@@ -185,7 +185,7 @@ configuration of this kind, including a subscription.
   `{ currency_code = "USD", amount = "4.99" }`, converted to the API's units
   and nanos without ever passing through a floating-point number. `"4.50"` and
   `"4.5"` are the same amount and never show as a difference.
-- **Edits are serialized.** Track, tester and listing changes go through the
+- **Edits are serialized.** Track, tester, listing and listing image changes go through the
   API's edits, and committing one invalidates the app's other open edits. The
   provider runs the edits of one app one at a time, and deletes the edit of a
   change that fails instead of committing it. Edits made by something else at the same moment
@@ -195,7 +195,7 @@ configuration of this kind, including a subscription.
   developer account may open in a day and then answers
   `Daily edit creation quota exceeded` until the next day. Each change opens
   and commits an edit of its own, so an apply costs one edit per changed
-  track, tester list or listing. Reads cost one edit per app for a whole plan
+  track, tester list, listing or image type. Reads cost one edit per app for a whole plan
   or apply: every resource of the app is read in the same edit, which is never
   committed and is left for Google Play to expire. A configuration with a
   listing in each of 34 languages refreshes in one edit, not 34.

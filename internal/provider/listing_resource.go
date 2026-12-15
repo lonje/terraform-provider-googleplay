@@ -79,7 +79,7 @@ func (r *listingResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"app's changes for review automatically, as for an app with managed publishing, the commit is " +
 			"repeated with `changesNotSentForReview`: the change is saved, and is sent for review from Play " +
 			"Console's Publishing overview.\n\n" +
-			"Graphics and screenshots are not managed.\n\n" +
+			"Graphics and screenshots are managed by `googleplay_listing_images`.\n\n" +
 			editQuotaDescription,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{

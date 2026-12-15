@@ -17,6 +17,18 @@ FEATURES:
   Creating the listing of a language that already has one takes it over, with
   no import needed first; destroying the resource deletes the listing. Import
   id: `package_name/language`.
+* **`googleplay_listing_images`.** The graphics or screenshots of one image
+  type of a listing language (`phoneScreenshots`, `sevenInchScreenshots`,
+  `tenInchScreenshots`, `tvScreenshots`, `wearScreenshots`, `icon`,
+  `featureGraphic`, `promoGraphic` or `tvBanner`), in order, each a local PNG
+  or JPEG file with its `filesha256`. The hashes are compared, in order, with
+  the `sha256` Google Play reports for each image (`edits.images.list`, read
+  in the app's shared read edit); when they match nothing is uploaded, and
+  otherwise every image of the type is deleted (`deleteall`) and the files are
+  uploaded in order, all in one committed edit. The counts Play documents are
+  checked at plan time: 2 to 8 phone screenshots, up to 8 of each other kind,
+  exactly one of each graphic. Destroying the resource deletes the images.
+  Import id: `package_name/language/image_type`.
 
 ENHANCEMENTS:
 
@@ -25,7 +37,8 @@ ENHANCEMENTS:
   does for an app with managed publishing, the commit is repeated once with it
   set. The changes are saved and are sent for review from Play Console. This
   applies to every resource that commits an edit (`googleplay_track`,
-  `googleplay_track_testers` and `googleplay_listing`).
+  `googleplay_track_testers`, `googleplay_listing` and
+  `googleplay_listing_images`).
 * **Reads share one edit per app.** Google Play limits how many edits a
   developer account may open in a day, and every refresh of a track, a tester
   list or a listing used to open one: a plan of four apps with a listing in 34
