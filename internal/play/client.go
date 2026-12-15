@@ -133,7 +133,11 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		opts = append(opts, option.WithAuthCredentialsJSON(credType, []byte(cfg.CredentialsJSON)))
 	}
 
-	httpClient, _, err := htransport.NewClient(ctx, opts...)
+	// The credentials keep the context they are built with and use it for
+	// every token they fetch later. The provider builds the client in
+	// ConfigureProvider, whose context Terraform cancels when configuration is
+	// done, so keep its values but not its cancellation.
+	httpClient, _, err := htransport.NewClient(context.WithoutCancel(ctx), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("loading Google credentials: %w", err)
 	}
