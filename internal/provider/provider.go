@@ -123,7 +123,8 @@ func (p *googlePlayProvider) Configure(ctx context.Context, req provider.Configu
 	}
 
 	// Errors from NewClient never include the credentials themselves.
-	client, err := play.NewClient(ctx, play.Config{
+	// The OAuth client refreshes tokens after the Configure RPC has returned.
+	client, err := play.NewClient(context.WithoutCancel(ctx), play.Config{
 		CredentialsJSON: credentials,
 		Endpoint:        os.Getenv(envEndpoint),
 		DeveloperID:     developerID,
